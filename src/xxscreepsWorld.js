@@ -22,14 +22,17 @@
 // - xxscreeps is ESM; dojo is CommonJS. Everything is loaded with dynamic
 //   import() from the async lifecycle methods (reset), never the constructor.
 // - The driver runtime keeps per-player state at module scope, so one process
-//   hosts exactly ONE in-process player. Sequential scenarios are fine;
-//   addEnemyBot needs the sandbox path and lands with a later PR.
+//   hosts exactly ONE in-process player: the main bot. Enemy bots each get a
+//   PlayerInstance-managed sandbox instead — a separate vm context with its
+//   own fresh driver runtime — which needs node's --experimental-vm-modules
+//   flag (guarded in start(), so enemy-free runs never require it).
 //
-// M2 scope: core object types (spawn, source, controller, mineral, walls,
-// creeps, flags), single/multi room maps with sealed exits, memory/segment
-// seeding, console + error capture, evalInBot. Recording capture is minimal
-// (frames carry objects but no event log/visuals) — replay parity is a later
-// PR. Remaining structure types fail loudly rather than load half-broken.
+// Scope (M2 + enemy bots): core object types (spawn, source, controller,
+// mineral, walls, creeps, flags), single/multi room maps with sealed exits,
+// memory/segment seeding, console + error capture, evalInBot, and enemy bots
+// whose code runs in per-user sandboxes. Recording capture is minimal (frames
+// carry objects but no event log/visuals) — replay parity is a later PR.
+// Remaining structure types fail loudly rather than load half-broken.
 const fs = require('fs');
 const path = require('path');
 const util = require('util');
@@ -122,6 +125,7 @@ async function loadEngine() {
 	const [
 		configModule, Runtime, pathfinder, db, dbAsync, RoomSchema, User, Code,
 		processorIndex, processorModel, processorRoom, processorShard, runner,
+		runnerInstance, runnerModel,
 		game, MapSchema, gameObject, position, roomIndex, roomModule,
 		sector, terrain, constants, schemaWrite, hookUtil, utility,
 		spawnMod, extensionMod, wallMod, creepMod, sourceMod, mineralMod,
@@ -141,6 +145,8 @@ async function loadEngine() {
 		import('xxscreeps/engine/processor/room.js'),
 		import('xxscreeps/engine/processor/shard.js'),
 		import('xxscreeps/engine/runner/index.js'),
+		import('xxscreeps/engine/runner/instance.js'),
+		import('xxscreeps/engine/runner/model.js'),
 		import('xxscreeps/game/index.js'),
 		import('xxscreeps/game/map.js'),
 		import('xxscreeps/game/object.js'),
@@ -182,6 +188,8 @@ async function loadEngine() {
 		RoomProcessor: processorRoom.RoomProcessor,
 		runShardTickProcessors: processorShard.runShardTickProcessors,
 		runnerHooks: runner.hooks,
+		PlayerInstance: runnerInstance.PlayerInstance,
+		getConsoleChannel: runnerModel.getConsoleChannel,
 		gameHooks: game.hooks,
 		initializeGameEnvironment: game.initializeGameEnvironment,
 		runOneShot: game.runOneShot,
@@ -274,6 +282,29 @@ function makeConsoleSwapper() {
 	};
 }
 
+// Enemy console frames arrive over the shard's console pubsub channel (the
+// same one xxscreeps' backend tails). Runtime errors (fd 2) are worth the
+// terminal noise — a silently wedged enemy makes combat scenarios lie —
+// ordinary logs (fd 1) are the enemy's own business. 'Script was disposed'
+// is the runner's teardown notice, not a bot error, and a repeating error
+// prints once, not once per tick (both same as _dispatchConsole).
+function makeEnemyErrorLogger(username) {
+	let lastError = null;
+	return function (payload) {
+		let frames = null;
+		try { frames = JSON.parse(payload); } catch (e) { /* not JSON — surface raw below */ }
+		if (!Array.isArray(frames)) frames = [{ fd: 2, data: String(payload) }];
+		for (const frame of frames) {
+			if (frame.fd === 2 && frame.data !== undefined && frame.data !== 'Script was disposed') {
+				const s = String(frame.data);
+				if (s === lastError) continue;
+				lastError = s;
+				console.error('[' + username + '] ' + s);
+			}
+		}
+	};
+}
+
 class XXScreepsWorld {
 	constructor() {
 		this.bot = null;        // main bot facade (EventEmitter with a 'console' event)
@@ -294,6 +325,7 @@ class XXScreepsWorld {
 		this._lastCpu = null;
 		this._roomInstances = new Map(); // processor's cross-tick room cache
 		this._spawnIndex = 2;   // map-defined spawns get Spawn2, Spawn3... (Spawn1 = the bot's)
+		this._enemies = [];     // { userId, username, instance, unlisten } per addEnemyBot
 	}
 
 	// --- lifecycle -------------------------------------------------------
@@ -365,11 +397,44 @@ class XXScreepsWorld {
 		// so NPC-only and empty rooms exist to the engine from tick one.
 		await this._shard.scratch.zAdd(X.processor.activeRoomsKey,
 			this._maps.map(function (map) { return [0, map.room]; }));
+
+		// Enemy bots: one PlayerInstance each — the same object xxscreeps' real
+		// runner service drives. 'unsafe' picks the node-vm sandbox (isolated-vm
+		// is a native build tied to the checkout's install; node's vm needs only
+		// builtins), which still gives every enemy a fresh copy of the driver
+		// runtime so its module-scope player state cannot collide with the
+		// in-process main bot. The sandbox compiles ES modules with
+		// vm.SourceTextModule, which only exists under a node flag — and only
+		// builds on the instance's first run(), so guard here with a clear
+		// error instead of a deep vm TypeError mid-tick.
+		if (this._enemies.length > 0) {
+			if (typeof vm.SourceTextModule === 'undefined') {
+				throw new Error('enemy bots on the xxscreeps engine need vm.SourceTextModule: '
+					+ 'rerun with NODE_OPTIONS=--experimental-vm-modules');
+			}
+			X.config.runner.sandbox = 'unsafe';
+			for (const enemy of this._enemies) {
+				enemy.instance = await X.PlayerInstance.create(this._shard, this._world, enemy.userId);
+				// Cheap debuggability: forward enemy runtime errors to the host
+				// console tagged with the username. takeBotErrors stays
+				// main-bot-only (mockup parity).
+				enemy.unlisten = await X.getConsoleChannel(this._shard, enemy.userId)
+					.listen(makeEnemyErrorLogger(enemy.username));
+			}
+		}
 	}
 
 	stop() {
 		// The runner calls this synchronously (and repeatedly on error paths);
 		// release the in-process player slot now, dispose storage best-effort.
+		// Enemy teardown first: disconnect() severs the channels and disposes
+		// the sandbox fire-and-forget, same posture as the shard disposal
+		// below. Fields are nulled so a repeated stop() is a no-op.
+		for (const enemy of this._enemies) {
+			if (enemy.unlisten) { try { enemy.unlisten(); } catch (e) { /* best-effort */ } enemy.unlisten = null; }
+			if (enemy.instance) { try { enemy.instance.disconnect(); } catch (e) { /* best-effort */ } enemy.instance = null; }
+		}
+		this._enemies = [];
 		if (this._playerStack) {
 			try { this._playerStack.dispose(); } catch (e) { /* connector cleanup is best-effort */ }
 			this._playerStack = null;
@@ -384,10 +449,13 @@ class XXScreepsWorld {
 	}
 
 	async tick() {
-		// Invariant carried over from xxscreeps' own architecture: the player
+		// Invariant carried over from xxscreeps' own architecture: every player
 		// runs FIRST and publishes its intents to scratch, then the room
 		// processors drain them. Reversing this silently loses every intent.
+		// Order AMONG players is irrelevant — the processor drains all users
+		// per room in one pass.
 		await this._runPlayer();
+		await this._runEnemies();
 		await this._processTick();
 	}
 
@@ -629,10 +697,54 @@ class XXScreepsWorld {
 		}
 	}
 
-	async addEnemyBot() {
-		// The in-process runtime hosts exactly one player per process; enemy
-		// bots need xxscreeps' sandbox path, which lands with a later PR.
-		throw new Error('addEnemyBot is not supported by the xxscreeps engine yet — use the mockup engine');
+	// Provisions a second player: user + code + their Spawn1, and — when nobody
+	// owns the room — the claim ritual too (the mirror of addMainBot's home
+	// bootstrap). An enemy dropped into an already-owned room (the common
+	// combat setup: enemy inside the bot's room) gets only the spawn;
+	// _pokeRoom's updateUserRoomRelationships still registers the enemy's
+	// intent/visible rooms, which is what schedules it. The code actually
+	// RUNS: start() gives each enemy a sandboxed PlayerInstance, because the
+	// in-process runtime can host only the main bot.
+	//
+	// Known engine divergence: xxscreeps ranks same-type structures for
+	// activeness by controller distance without an owner filter (its
+	// checkActiveStructures), so an enemy Spawn1 CLOSER to the controller
+	// than the bot's spawn deactivates the bot's at RCL 1 — no energy refill.
+	// Vanilla ranks only same-user structures. Until that's fixed upstream,
+	// place enemy spawns farther from the controller than the bot's.
+	async addEnemyBot(botOptions) {
+		const X = this._x;
+		const options = botOptions || {};
+		if (!this._shard) throw new Error('addEnemyBot: call createRoomsFromMaps first');
+		// Instances are wired up in start(); booting a sandbox mid-run is its
+		// own project — fail loudly rather than hand a scenario's afterStart
+		// hook a spawn with a permanently inert bot.
+		if (this._playerStack) {
+			throw new Error('addEnemyBot after start() is not supported by the xxscreeps engine yet '
+				+ '— add enemies during setup');
+		}
+		// ids count '101' upward: '100' is the main bot, and ids of 1-2 chars
+		// are NPC/system users to xxscreeps (`isSystemUser`)
+		const userId = String(101 + this._enemies.length);
+		const username = options.username || ('enemy' + (this._enemies.length + 1));
+		await X.User.create(this._db, userId, username);
+		await X.Code.saveContent(this._db, userId, 'main', new Map(Object.entries(options.modules || {})));
+		const self = this;
+		let claimed = false;
+		await this._pokeRoom(options.room, function (room) {
+			room['#insertObject'](X.createSpawn(
+				new X.RoomPosition(options.x, options.y, options.room), userId, 'Spawn1'));
+			if (room['#user'] == null) {
+				self._claimRoom(room, 1, userId); // ends with checkActiveStructures
+				claimed = true;
+			} else {
+				X.checkActiveStructures(room);
+			}
+		});
+		// same controlled-rooms registration addMainBot does for the main bot
+		if (claimed) await this._shard.scratch.sAdd(X.controlledRoomKey(userId), [options.room]);
+		this._enemies.push({ userId: userId, username: username, instance: null, unlisten: null });
+		return { id: userId };
 	}
 
 	// Removes the spawn(s) in a room — the counterpart of the bootstrap Spawn1.
@@ -930,6 +1042,24 @@ class XXScreepsWorld {
 				this._bucket - X.config.runner.cpu.tickLimit) + KCPU;
 			await X.processor.publishRunnerIntentsForRooms(shard, userId, time, intentRooms, {});
 			if (completion.console) this._dispatchConsole({ console: completion.console });
+		}
+	}
+
+	// Enemy player ticks: the same rooms-from-scratch → instance.run() flow
+	// xxscreeps' own test harness drives its sandbox players with. The
+	// instance handles everything else internally — sandbox (re)build, CPU
+	// bucket, intent publishing, and empty-intent publishing on a severe
+	// error so room processing never stalls on a broken enemy.
+	async _runEnemies() {
+		const X = this._x;
+		const shard = this._shard;
+		for (const enemy of this._enemies) {
+			if (!enemy.instance) continue;
+			const [intentRooms, visibleRooms] = await Promise.all([
+				shard.scratch.sMembers(X.processor.userToIntentRoomsSetKey(enemy.userId)),
+				shard.scratch.sMembers(X.processor.userToVisibleRoomsSetKey(enemy.userId))
+			]);
+			await enemy.instance.run(shard.time, visibleRooms, intentRooms);
 		}
 	}
 

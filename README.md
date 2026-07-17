@@ -165,11 +165,27 @@ builtins (npx fetches mocha itself), and the driver links the checkout into
 `node_modules/` on first use. The mockup's native dependencies stay
 Docker-only.
 
-Current scope (M2): core object types (spawn, source, controller, mineral,
-walls, creeps, flags), memory/segment seeding, console + error capture,
-`evalInBot`. One in-process bot per run (`addEnemyBot` and the long-tail
-structure types fail loudly and stay mockup-only for now); recordings carry
-objects but no event log/visuals yet.
+Current scope: core object types (spawn, source, controller, mineral, walls,
+creeps, flags), memory/segment seeding, console + error capture, `evalInBot`,
+and enemy bots — each `addEnemyBot` runs its code in its own sandbox alongside
+the in-process main bot. The long-tail structure types fail loudly and stay
+mockup-only for now; recordings carry objects but no event log/visuals yet.
+
+Enemy sandboxes compile ES modules with node's `vm.SourceTextModule`, which
+only exists behind a flag — for enemy scenarios, add it to the invocation:
+
+```sh
+NODE_OPTIONS=--experimental-vm-modules DOJO_ENGINE=xxscreeps \
+  XXSCREEPS_DIR=/path/to/xxscreeps npx mocha test/engines/xxscreeps.test.js --exit
+```
+
+Without the flag, enemy-free runs work as usual and enemy scenarios fail with
+an error naming it. Enemy runtime errors are forwarded to the terminal tagged
+with the enemy's username (`takeBotErrors` reports the main bot only, matching
+the mockup engine). One engine divergence to know: xxscreeps ranks structure
+activeness by controller distance without an owner filter, so an enemy spawn
+placed closer to the controller than the bot's own spawn deactivates the
+bot's spawn at RCL 1 — place enemy spawns farther away.
 
 This driver suppresses xxscreeps' automatic NPC invasions (its engine raids a
 room once ~100k energy has been harvested there — noise in a scripted
