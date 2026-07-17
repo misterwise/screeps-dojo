@@ -158,6 +158,162 @@ describe('xxscreeps engine', function () {
 		}
 	});
 
+	// --- world building: the long-tail structure types -------------------
+
+	// Everything the importer can emit (KNOWN_STRUCTURES in roomToMap.js) must
+	// load on this engine too — these are provisioning contracts, no sandbox,
+	// so they run without --experimental-vm-modules.
+
+	it('places every importable structure type', async function () {
+		const XXScreepsWorld = require('../../src/xxscreepsWorld');
+		const { KNOWN_STRUCTURES } = require('../../src/import/roomToMap');
+		const world = new XXScreepsWorld();
+		await world.reset();
+		world.modules = { main: 'module.exports.loop = function () {};' };
+		// one of each, spread across the room; owned types default to owner 'me'
+		const structures = [
+			{ type: 'spawn', x: 10, y: 10, name: 'Aux' },
+			{ type: 'extension', x: 12, y: 10 },
+			{ type: 'tower', x: 14, y: 10 },
+			{ type: 'storage', x: 16, y: 10 },
+			{ type: 'terminal', x: 18, y: 10 },
+			{ type: 'link', x: 20, y: 10 },
+			{ type: 'lab', x: 22, y: 10 },
+			{ type: 'factory', x: 24, y: 10 },
+			{ type: 'observer', x: 26, y: 10 },
+			{ type: 'powerSpawn', x: 28, y: 10 },
+			{ type: 'nuker', x: 30, y: 10 },
+			{ type: 'rampart', x: 32, y: 10 },
+			{ type: 'constructedWall', x: 34, y: 10 },
+			{ type: 'road', x: 36, y: 10 },
+			{ type: 'container', x: 38, y: 10 },
+			{ type: 'extractor', x: 40, y: 10 },
+			{ type: 'keeperLair', x: 42, y: 10 },
+			{ type: 'invaderCore', x: 44, y: 10, level: 2 }
+		];
+		// the fixture must keep covering the full importable set as it grows
+		assert.deepStrictEqual(
+			structures.map(function (s) { return s.type; }).sort(),
+			[...KNOWN_STRUCTURES].sort(),
+			'fixture covers exactly the importable structure types');
+		try {
+			await world.createRoomsFromMaps([{ room: 'W0N0', terrain: flatRoom(), structures: [] }]);
+			await world.addMainBot({ room: 'W0N0', x: 5, y: 2 });
+			// the extractor sits on a mineral, as in any legal room
+			await world.placeMapObjects([{ room: 'W0N0', structures: structures,
+				minerals: [{ x: 40, y: 10, mineralType: 'H' }] }]);
+			const state = await world.readState();
+			for (const structure of structures) {
+				const doc = state.objects.find(function (o) {
+					return o.type === structure.type && o.x === structure.x && o.y === structure.y;
+				});
+				assert.ok(doc, structure.type + ' should be placed at (' + structure.x + ',' + structure.y + ')');
+			}
+			// NPC structures carry the engine NPC user ids, never the bot's
+			const lair = state.objects.find(function (o) { return o.type === 'keeperLair'; });
+			assert.strictEqual(lair.user, '3', 'keeper lair belongs to Source Keeper');
+			const core = state.objects.find(function (o) { return o.type === 'invaderCore'; });
+			assert.strictEqual(core.user, '2', 'invader core belongs to Invader');
+			assert.strictEqual(core.level, 2, 'invader core level comes from the map');
+			const tower = state.objects.find(function (o) { return o.type === 'tower'; });
+			assert.strictEqual(tower.user, world.botUserId, 'owned structures default to the main bot');
+		} finally {
+			world.stop();
+		}
+	});
+
+	it('applies map-provided hits and store over the defaults', async function () {
+		const XXScreepsWorld = require('../../src/xxscreepsWorld');
+		const world = new XXScreepsWorld();
+		await world.reset();
+		world.modules = { main: 'module.exports.loop = function () {};' };
+		try {
+			await world.createRoomsFromMaps([{ room: 'W0N0', terrain: flatRoom(), structures: [] }]);
+			await world.addMainBot({ room: 'W0N0', x: 5, y: 2 });
+			await world.placeMapObjects([{ room: 'W0N0', structures: [
+				{ type: 'tower', x: 14, y: 10, store: { energy: 700 }, hits: 1500 },
+				{ type: 'storage', x: 16, y: 10, store: { energy: 5000, U: 200 } },
+				{ type: 'container', x: 38, y: 10, store: { energy: 100 }, hits: 150000 },
+				{ type: 'constructedWall', x: 34, y: 10, hits: 12345 },
+				{ type: 'terminal', x: 18, y: 10 }
+			] }]);
+			const state = await world.readState();
+			const byType = function (type) {
+				return state.objects.find(function (o) { return o.type === type; });
+			};
+			assert.strictEqual(byType('tower').store.energy, 700);
+			assert.strictEqual(byType('tower').hits, 1500);
+			assert.strictEqual(byType('storage').store.energy, 5000);
+			assert.strictEqual(byType('storage').store.U, 200);
+			assert.strictEqual(byType('container').store.energy, 100);
+			assert.strictEqual(byType('container').hits, 150000);
+			assert.strictEqual(byType('constructedWall').hits, 12345);
+			// and the defaults hold when the map is silent
+			assert.strictEqual(byType('terminal').hits, 3000);
+		} finally {
+			world.stop();
+		}
+	});
+
+	// End-to-end through the engine: the placed structure is a live game object
+	// the bot's code can interact with, not just a doc in readState.
+	it('lets the bot withdraw from a placed container', async function () {
+		const XXScreepsWorld = require('../../src/xxscreepsWorld');
+		const world = new XXScreepsWorld();
+		await world.reset();
+		world.modules = {
+			main: "module.exports.loop = function () {"
+				+ " var c = Game.creeps.W; if (!c) return;"
+				+ " var s = c.room.find(FIND_STRUCTURES).find(function (o) { return o.structureType === 'container'; });"
+				+ " if (s && c.withdraw(s, RESOURCE_ENERGY) === ERR_NOT_IN_RANGE) c.moveTo(s);"
+				+ " };"
+		};
+		try {
+			await world.createRoomsFromMaps([{ room: 'W0N0', terrain: flatRoom(), structures: [] }]);
+			await world.addMainBot({ room: 'W0N0', x: 5, y: 2 });
+			await world.placeMapObjects([{ room: 'W0N0', structures: [
+				{ type: 'container', x: 20, y: 20, store: { energy: 500 } }
+			] }]);
+			await world.addCreep({ room: 'W0N0', x: 21, y: 20, name: 'W', body: ['carry', 'move'] });
+			await world.start();
+			await world.tick();
+			await world.tick();
+			const state = await world.readState();
+			assert.strictEqual(state.creeps.W.store.energy, 50, 'creep withdrew a full carry part');
+			const container = state.objects.find(function (o) { return o.type === 'container'; });
+			assert.strictEqual(container.store.energy, 450, 'the energy came out of the container');
+		} finally {
+			world.stop();
+		}
+	});
+
+	// Parity with the mockup driver's KEEPER_FIRST_SPAWN_DELAY: a loaded lair
+	// produces its first keeper within a few ticks, not after a full
+	// ENERGY_REGEN_TIME cycle. The keeper is the engine's own NPC.
+	it('keeper lair spawns its keeper within a few ticks', async function () {
+		const XXScreepsWorld = require('../../src/xxscreepsWorld');
+		const world = new XXScreepsWorld();
+		await world.reset();
+		world.modules = { main: 'module.exports.loop = function () {};' };
+		try {
+			await world.createRoomsFromMaps([{ room: 'W0N0', terrain: flatRoom(), structures: [] }]);
+			await world.addMainBot({ room: 'W0N0', x: 5, y: 2 });
+			await world.placeMapObjects([{ room: 'W0N0', structures: [
+				{ type: 'keeperLair', x: 42, y: 40 }
+			] }]);
+			await world.start();
+			let keeper = null;
+			for (let i = 0; i < 10 && !keeper; i++) {
+				await world.tick();
+				const state = await world.readState();
+				keeper = Object.values(state.hostileCreeps).find(function (c) { return c.user === '3'; }) || null;
+			}
+			assert.ok(keeper, 'a Source Keeper creep appeared within 10 ticks');
+		} finally {
+			world.stop();
+		}
+	});
+
 	// --- enemy bots ------------------------------------------------------
 
 	// Provisioning contracts first: addEnemyBot creates the user, its code and

@@ -165,11 +165,14 @@ builtins (npx fetches mocha itself), and the driver links the checkout into
 `node_modules/` on first use. The mockup's native dependencies stay
 Docker-only.
 
-Current scope: core object types (spawn, source, controller, mineral, walls,
-creeps, flags), memory/segment seeding, console + error capture, `evalInBot`,
-and enemy bots — each `addEnemyBot` runs its code in its own sandbox alongside
-the in-process main bot. The long-tail structure types fail loudly and stay
-mockup-only for now; recordings carry objects but no event log/visuals yet.
+Current scope: every structure type the room importer understands (towers,
+storage, terminal, links, labs, factory, ramparts, roads, containers, keeper
+lairs, invader cores, ...) plus sources, minerals, controllers, creeps and
+flags — with map-provided `hits`/`store` values applied over the engine
+defaults — memory/segment seeding, console + error capture, `evalInBot`, and
+enemy bots — each `addEnemyBot` runs its code in its own sandbox alongside
+the in-process main bot. Recordings carry objects but no event log/visuals
+yet.
 
 Enemy sandboxes compile ES modules with node's `vm.SourceTextModule`, which
 only exists behind a flag — for enemy scenarios, add it to the invocation:

@@ -27,12 +27,13 @@
 //   own fresh driver runtime — which needs node's --experimental-vm-modules
 //   flag (guarded in start(), so enemy-free runs never require it).
 //
-// Scope (M2 + enemy bots): core object types (spawn, source, controller,
-// mineral, walls, creeps, flags), single/multi room maps with sealed exits,
-// memory/segment seeding, console + error capture, evalInBot, and enemy bots
-// whose code runs in per-user sandboxes. Recording capture is minimal (frames
-// carry objects but no event log/visuals) — replay parity is a later PR.
-// Remaining structure types fail loudly rather than load half-broken.
+// Scope (M3: setup parity): every structure type the importer can emit
+// (KNOWN_STRUCTURES in roomToMap.js) plus sources, minerals, creeps and
+// flags; single/multi room maps with sealed exits; memory/segment seeding;
+// console + error capture; evalInBot; and enemy bots whose code runs in
+// per-user sandboxes. Recording capture is minimal (frames carry objects but
+// no event log/visuals) — replay parity is a later PR. Unknown structure
+// types still fail loudly rather than load half-broken.
 const fs = require('fs');
 const path = require('path');
 const util = require('util');
@@ -46,6 +47,12 @@ const BOT_USER_ID = '100';
 const NPC_USERS = { 1: 'Screeps', 2: 'Invader', 3: 'Source Keeper' };
 const NPC_USER_IDS = { invader: '2', sourceKeeper: '3' };
 const KCPU = 100; // per-tick CPU credit, engine/runner/instance.ts `kCPU`
+// Ticks after load until a keeper lair (loaded without an explicit
+// nextSpawnTime) produces its FIRST source keeper — same constant and
+// rationale as the mockup driver: the engine's own default is a full
+// ENERGY_REGEN_TIME (300), far too long for a combat sandbox. Respawn
+// after a keeper dies still follows the engine's normal 300-tick cycle.
+const KEEPER_FIRST_SPAWN_DELAY = 5;
 
 // --- engine loading ---------------------------------------------------
 
@@ -130,6 +137,9 @@ async function loadEngine() {
 		sector, terrain, constants, schemaWrite, hookUtil, utility,
 		spawnMod, extensionMod, wallMod, creepMod, sourceMod, mineralMod,
 		controllerMod, controllerProcessor, structureMod,
+		towerMod, rampartMod, containerMod, storageMod, linkMod, terminalMod,
+		labMod, factoryMod, powerSpawnMod, nukerMod, observerMod, roadMod,
+		extractorMod, keeperLairMod, invaderCoreMod,
 		flagMod, flagGame, flagModel, memoryMod, memoryModel
 	] = await Promise.all([
 		import('xxscreeps/config/index.js'),
@@ -168,6 +178,21 @@ async function loadEngine() {
 		import('xxscreeps/mods/controller/controller.js'),
 		import('xxscreeps/mods/controller/processor.js'),
 		import('xxscreeps/mods/structure/structure.js'),
+		import('xxscreeps/mods/defense/tower.js'),
+		import('xxscreeps/mods/defense/rampart.js'),
+		import('xxscreeps/mods/resource/container.js'),
+		import('xxscreeps/mods/logistics/storage.js'),
+		import('xxscreeps/mods/logistics/link.js'),
+		import('xxscreeps/mods/market/terminal.js'),
+		import('xxscreeps/mods/chemistry/lab.js'),
+		import('xxscreeps/mods/factory/factory.js'),
+		import('xxscreeps/mods/powerspawn/powerspawn.js'),
+		import('xxscreeps/mods/nuker/nuker.js'),
+		import('xxscreeps/mods/observer/observer.js'),
+		import('xxscreeps/mods/road/road.js'),
+		import('xxscreeps/mods/mineral/extractor.js'),
+		import('xxscreeps/mods/source/keeper-lair.js'),
+		import('xxscreeps/mods/invader/invader-core.js'),
 		import('xxscreeps/mods/flag/flag.js'),
 		import('xxscreeps/mods/flag/game.js'),
 		import('xxscreeps/mods/flag/model.js'),
@@ -207,6 +232,20 @@ async function loadEngine() {
 		createSpawn: spawnMod.create, StructureSpawn: spawnMod.StructureSpawn,
 		createExtension: extensionMod.create,
 		createWall: wallMod.create,
+		// The owner-taking long tail shares one factory shape: create(pos,
+		// owner). Keyed by the map's structure type.
+		ownedFactories: {
+			tower: towerMod.create, rampart: rampartMod.create,
+			storage: storageMod.create, link: linkMod.create,
+			terminal: terminalMod.create, lab: labMod.create,
+			factory: factoryMod.create, powerSpawn: powerSpawnMod.create,
+			nuker: nukerMod.create, observer: observerMod.create
+		},
+		createContainer: containerMod.create,
+		createRoad: roadMod.create,
+		createExtractor: extractorMod.create,
+		createKeeperLair: keeperLairMod.create,
+		createInvaderCore: invaderCoreMod.create,
 		createCreep: creepMod.create, Creep: creepMod.Creep,
 		Source: sourceMod.Source,
 		Mineral: mineralMod.Mineral,
@@ -806,10 +845,36 @@ class XXScreepsWorld {
 		return String(owner);
 	}
 
+	// Map-provided values win over the factory defaults (mockup parity): hits
+	// directly, store by replacing the factory-seeded contents with exactly
+	// the map's amounts. Other imported fields (hitsMax, notifyWhenAttacked,
+	// ticksToDecay, ...) are derived or unmodelled on this engine and are
+	// ignored.
+	_applyStructureAttrs(object, structure) {
+		if (structure.hits !== undefined) object.hits = structure.hits;
+		if (structure.store !== undefined && object.store !== undefined) {
+			for (const [type, amount] of [...object.store['#entries']()]) {
+				if (amount > 0) object.store['#subtract'](type, amount);
+			}
+			for (const type of Object.keys(structure.store)) {
+				// A store reports resources it cannot hold via a null capacity
+				// (e.g. minerals in a tower). Fail loudly: '#add' does not
+				// check, and a wrong-type add silently corrupts the store.
+				if (object.store.getCapacity(type) === null) {
+					throw new Error("map store for a " + structure.type + " at ("
+						+ structure.x + "," + structure.y + ") holds '" + type
+						+ "', which that structure cannot store on the xxscreeps engine");
+				}
+				object.store['#add'](type, structure.store[type]);
+			}
+		}
+	}
+
 	async placeMapObjects(maps) {
 		const X = this._x;
 		const self = this;
 		for (const map of maps) {
+			const time = this._shard.time;
 			await this._pokeRoom(map.room, function (room) {
 				const pos = function (x, y) { return new X.RoomPosition(x, y, map.room); };
 				for (const structure of map.structures || []) {
@@ -817,25 +882,72 @@ class XXScreepsWorld {
 					// avoid duplicates (same ordering as the mockup driver)
 					if (structure.type === 'controller') continue;
 					const owner = self.resolveOwner(structure.owner === undefined ? 'me' : structure.owner);
+					const insert = function (object) {
+						self._applyStructureAttrs(object, structure);
+						room['#insertObject'](object);
+					};
 					switch (structure.type) {
 						case 'spawn': {
 							const name = structure.name || 'Spawn' + self._spawnIndex++;
-							room['#insertObject'](X.createSpawn(pos(structure.x, structure.y), owner, name));
+							insert(X.createSpawn(pos(structure.x, structure.y), owner, name));
 							break;
 						}
 						case 'extension':
-							room['#insertObject'](X.createExtension(pos(structure.x, structure.y), 1, owner));
+							insert(X.createExtension(pos(structure.x, structure.y), 1, owner));
 							break;
 						case 'constructedWall':
-							room['#insertObject'](X.createWall(pos(structure.x, structure.y)));
+							insert(X.createWall(pos(structure.x, structure.y)));
+							break;
+						case 'tower': case 'storage': case 'terminal': case 'link': case 'lab':
+						case 'factory': case 'observer': case 'powerSpawn': case 'nuker':
+							insert(X.ownedFactories[structure.type](pos(structure.x, structure.y), owner));
+							break;
+						case 'rampart': {
+							const rampart = X.ownedFactories.rampart(pos(structure.x, structure.y), owner);
+							if (structure.isPublic !== undefined) rampart.isPublic = structure.isPublic;
+							insert(rampart);
+							break;
+						}
+						case 'road':
+							insert(X.createRoad(pos(structure.x, structure.y)));
+							break;
+						case 'container':
+							insert(X.createContainer(pos(structure.x, structure.y)));
+							break;
+						case 'extractor':
+							// neutral by default — the centre/SK-room kind; an
+							// explicit map owner wins (a player-built one)
+							insert(X.createExtractor(pos(structure.x, structure.y),
+								structure.owner === undefined ? null : owner));
+							break;
+						case 'keeperLair': {
+							const lair = X.createKeeperLair(pos(structure.x, structure.y));
+							// see KEEPER_FIRST_SPAWN_DELAY — an explicit map
+							// value wins over the quick first spawn
+							lair['#nextSpawnTime'] = structure.nextSpawnTime != null
+								? structure.nextSpawnTime : time + KEEPER_FIRST_SPAWN_DELAY;
+							insert(lair);
+							break;
+						}
+						case 'invaderCore':
+							// deployTime 0 = already deployed, attackable now —
+							// the mirror of the mockup driver clearing imported
+							// season effects
+							insert(X.createInvaderCore(pos(structure.x, structure.y),
+								structure.level || 0, structure.deployTime || 0));
 							break;
 						default:
-							// Long-tail structure types land with a later PR — fail
-							// loudly instead of loading a half-broken world.
+							// An unknown type would load a half-broken world —
+							// fail loudly instead (portals, power banks, and
+							// Season objects are not importable on any engine).
 							throw new Error("structure type '" + structure.type
-								+ "' is not supported by the xxscreeps engine yet — use the mockup engine");
+								+ "' is not supported by the xxscreeps engine — use the mockup engine");
 					}
 				}
+				// Recompute the '#active' flags now that the room's structure
+				// set is final (same as addSpawn/addEnemyBot; isActive() would
+				// lazily recompute anyway, this just makes it deterministic).
+				if ((map.structures || []).length > 0) X.checkActiveStructures(room);
 				for (const source of map.sources || []) {
 					const object = X.createObject(new X.Source(), pos(source.x, source.y));
 					// mockup-parity defaults (1000/1000), not xxscreeps' neutral 1500
