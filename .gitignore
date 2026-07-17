@@ -4,6 +4,8 @@ node_modules/
 /server/
 *.log
 recordings/
+# xxscreeps engine schema-archive output (host-side DOJO_ENGINE=xxscreeps runs)
+/screeps/
 .tmp/
 .playwright-mcp/
 .superpowers/

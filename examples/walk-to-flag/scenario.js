@@ -7,6 +7,9 @@ module.exports = {
 	modules: {
 		main: fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8')
 	},
+	// runs on both engine backends (DOJO_ENGINE, src/drivers.js); a scenario
+	// without this tag is mockup-only
+	engines: ['mockup', 'xxscreeps'],
 	maxTicks: 100,
 	setup: async function (world) {
 		const map = JSON.parse(fs.readFileSync(path.join(__dirname, 'map.json'), 'utf8'));

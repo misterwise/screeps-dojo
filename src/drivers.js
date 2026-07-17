@@ -9,13 +9,16 @@
 // load unless that engine is actually selected (a future engine may ship as
 // an optional dependency, or not be installed at all).
 const drivers = {
-	mockup: function () { return require('./dojoWorld'); }
+	mockup: function () { return require('./dojoWorld'); },
+	xxscreeps: function () { return require('./xxscreepsWorld'); }
 };
 
 // Selection precedence: explicit name (runScenario's options.engine), then
 // DOJO_ENGINE from the environment (.env — same pattern as DOJO_BOT_PATH),
-// then the mockup default.
-function createWorld(engine) {
+// then the mockup default. Validation happens here — separately from world
+// construction — so the runner can answer "which engine is this run using?"
+// (for the `engines:` scenario tag) without loading any driver.
+function resolveEngine(engine) {
 	const name = engine || process.env.DOJO_ENGINE || 'mockup';
 	// own-property check, not a truthy lookup: an inherited key like
 	// 'constructor' must fail loudly here too, not deep inside `new World()`
@@ -23,8 +26,12 @@ function createWorld(engine) {
 		throw new Error("unknown engine '" + name + "' (available: "
 			+ Object.keys(drivers).join(', ') + ') — check DOJO_ENGINE in .env, or the engine option');
 	}
-	const World = drivers[name]();
+	return name;
+}
+
+function createWorld(engine) {
+	const World = drivers[resolveEngine(engine)]();
 	return new World();
 }
 
-module.exports = { createWorld: createWorld };
+module.exports = { createWorld: createWorld, resolveEngine: resolveEngine };

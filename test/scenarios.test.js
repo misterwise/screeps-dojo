@@ -31,6 +31,9 @@ describe('scenarios', function () {
 		it(dir, async function () {
 			const scenarioDir = path.join(scenariosRoot, dir);
 			const result = await runScenario(scenarioDir);
+			// scenario doesn't support the selected engine (`engines:` tag) —
+			// the runner already logged why
+			if (result.skipped) this.skip();
 			console.log('\t' + dir + ': ' + result.endReason + ' after ' + result.ticks
 				+ ' ticks, damage ' + JSON.stringify(result.damageTaken));
 			// printed before expect() so the path survives a failing scenario —

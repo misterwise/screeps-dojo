@@ -21,9 +21,10 @@
 // expect() to capture pass/fail (options.runExpect) for the Replays badge.
 const path = require('path');
 const assert = require('assert');
-const { createWorld } = require('./drivers');
+const { createWorld, resolveEngine } = require('./drivers');
 const { createRecorder } = require('./recording');
-const { getMockEngineFeatures } = require('./serverBoot');
+// nb: serverBoot (-> screeps-server-mockup) is required lazily below — a run
+// on another engine executes host-side where the mockup may not be installed.
 
 const DEFAULT_TICK_TIMEOUT_MS = 60000;
 
@@ -56,8 +57,26 @@ async function runScenario(scenarioDir, options) {
 	if (typeof scenario.expect !== 'function') throw new Error(scenarioDir + ': expect(result, assert) is required');
 
 	// engine driver seam: options.engine / DOJO_ENGINE pick the world
-	// implementation (src/drivers.js); mockup is the default and only built-in
-	const world = createWorld(options.engine);
+	// implementation (src/drivers.js); mockup is the default
+	const engine = resolveEngine(options.engine);
+
+	// `engines:` opt-in (issue #1): scenarios declare which engine backends
+	// they support; without the tag they are mockup-only (the vanilla-fidelity
+	// default). A scenario that doesn't support the selected engine is
+	// SKIPPED with a log line, not failed — checked before any world is
+	// constructed so a skip never loads an engine's dependencies.
+	const supportedEngines = Array.isArray(scenario.engines) ? scenario.engines : ['mockup'];
+	if (supportedEngines.indexOf(engine) === -1) {
+		const reason = "supports engines [" + supportedEngines.join(', ') + "], run engine is '" + engine + "'";
+		console.log('\t' + path.basename(scenarioDir) + ' skipped: ' + reason);
+		emit({ type: 'end', endReason: 'skipped', ticks: 0, recordingPath: null, test: null });
+		return {
+			skipped: true, endReason: 'skipped', ticks: 0,
+			damageTaken: {}, survived: {}, console: [], finalState: null, recordingPath: null
+		};
+	}
+
+	const world = createWorld(engine);
 	const consoleLines = [];
 	let lastConsoleLen = 0;
 	const recordingEnabled = options.record === true || scenario.record === true || process.env.DOJO_RECORD === '1';
@@ -133,7 +152,10 @@ async function runScenario(scenarioDir, options) {
 		let state = await world.readState();
 		emit({
 			type: 'start', scenario: path.basename(scenarioDir), maxTicks: scenario.maxTicks,
-			botUserId: world.botUserId, mockEngineFeatures: getMockEngineFeatures()
+			botUserId: world.botUserId,
+			// mock-engine feature flags only exist on the mockup path; the lazy
+			// require keeps other engines free of the mockup dependency
+			mockEngineFeatures: engine === 'mockup' ? require('./serverBoot').getMockEngineFeatures() : undefined
 		});
 
 		// terrain is captured once (it never changes); feed both the recorder

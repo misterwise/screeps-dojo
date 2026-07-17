@@ -133,9 +133,50 @@ real engine-driven invaders (user `'2'` objects — the engine AI works here).
 Scenarios run on the vanilla engine (screeps-server-mockup) by default. The
 runner reaches the world only through the driver contract documented at the top
 of `src/dojoWorld.js` — lifecycle, world setup, bot control, observation — and
-picks the implementation by name via `DOJO_ENGINE` in `.env` (default `mockup`,
-currently the only engine). The seam exists so alternative engine backends can
-plug in behind the same contract without scenarios changing.
+picks the implementation by name via `DOJO_ENGINE` in `.env` (default `mockup`).
+
+The engines are complementary, not interchangeable: `mockup` is the vanilla
+engine in Docker (fidelity), `xxscreeps` runs the bot fully in-process
+(speed — no Docker, no child processes; think fast CI iteration loops).
+Scenarios opt in per engine with a tag:
+
+```js
+engines: ['mockup', 'xxscreeps'],  // no tag = mockup-only
+```
+
+A scenario that doesn't list the selected engine is skipped with a log line,
+not failed, so one suite can hold scenarios for both engines.
+
+### xxscreeps engine
+
+`DOJO_ENGINE=xxscreeps` runs HOST-side (never inside the container) and needs
+the [xxscreeps](https://github.com/laverdet/xxscreeps) engine available as a
+package — either npm-installed/linked, or via `XXSCREEPS_DIR` pointing at a
+built checkout (`npm install && npm run build` there first). xxscreeps stays a
+purely optional dependency: mockup-only users never load or install it.
+
+```sh
+DOJO_ENGINE=xxscreeps XXSCREEPS_DIR=/path/to/xxscreeps \
+  npx mocha test/engines/xxscreeps.test.js --exit
+```
+
+No host `npm install` is required — the runner and this driver use only node
+builtins (npx fetches mocha itself), and the driver links the checkout into
+`node_modules/` on first use. The mockup's native dependencies stay
+Docker-only.
+
+Current scope (M2): core object types (spawn, source, controller, mineral,
+walls, creeps, flags), memory/segment seeding, console + error capture,
+`evalInBot`. One in-process bot per run (`addEnemyBot` and the long-tail
+structure types fail loudly and stay mockup-only for now); recordings carry
+objects but no event log/visuals yet.
+
+This driver suppresses xxscreeps' automatic NPC invasions (its engine raids a
+room once ~100k energy has been harvested there — noise in a scripted
+scenario, where hostiles should be authored explicitly). This actually keeps
+the engines consistent: the mockup never generates invasions either, because
+vanilla's invasion scheduler is a backend cronjob and screeps-server-mockup
+only starts the engine processes.
 
 ## Recording and rendering replays
 
