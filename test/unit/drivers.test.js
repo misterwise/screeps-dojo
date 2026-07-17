@@ -1,5 +1,10 @@
 'use strict';
 
+// Mocha hosts this suite's mock servers sequentially in one dedicated
+// process — the isolation the fast mock-engine's in-process mode asserts
+// (src/serverBoot.js); declare it, like smoke.js and runScenarioChild.js do.
+process.env.DOJO_MOCK_ENGINE_PROCESS_ISOLATED = '1';
+
 // The engine driver factory (src/drivers.js): name -> world implementation.
 // Deliberately tiny — these tests pin the selection precedence (explicit arg,
 // then DOJO_ENGINE, then the mockup default) and that an unknown engine fails
