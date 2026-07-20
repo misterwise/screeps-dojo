@@ -1,0 +1,345 @@
+[
+	{
+		"tick": 1,
+		"events": [
+			{
+				"event": 1,
+				"object": "S",
+				"target": "constructedWall@31,30",
+				"damage": 30,
+				"attackType": 1
+			},
+			{
+				"event": 12,
+				"object": "container@11,21",
+				"target": "B",
+				"amount": 50,
+				"resourceType": "energy"
+			},
+			{
+				"event": 12,
+				"object": "container@11,21",
+				"target": "U",
+				"amount": 50,
+				"resourceType": "energy"
+			},
+			{
+				"event": 5,
+				"object": "H",
+				"target": "source@25,20",
+				"amount": 2
+			},
+			{
+				"event": 6,
+				"object": "M",
+				"target": "S",
+				"amount": 12,
+				"healType": 1
+			}
+		],
+		"actions": [
+			{
+				"object": "H",
+				"action": "harvest",
+				"x": 25,
+				"y": 20
+			},
+			{
+				"object": "M",
+				"action": "heal",
+				"x": 30,
+				"y": 30
+			},
+			{
+				"object": "S",
+				"action": "attack",
+				"x": 31,
+				"y": 30
+			}
+		]
+	},
+	{
+		"tick": 2,
+		"events": [
+			{
+				"event": 1,
+				"object": "S",
+				"target": "constructedWall@31,30",
+				"damage": 30,
+				"attackType": 1
+			},
+			{
+				"event": 4,
+				"object": "B",
+				"target": "constructionSite@12,22",
+				"amount": 5
+			},
+			{
+				"event": 5,
+				"object": "H",
+				"target": "source@25,20",
+				"amount": 2
+			},
+			{
+				"event": 6,
+				"object": "M",
+				"target": "S",
+				"amount": 12,
+				"healType": 1
+			},
+			{
+				"event": 9,
+				"object": "U",
+				"amount": 1
+			}
+		],
+		"actions": [
+			{
+				"object": "B",
+				"action": "build",
+				"x": 12,
+				"y": 22
+			},
+			{
+				"object": "H",
+				"action": "harvest",
+				"x": 25,
+				"y": 20
+			},
+			{
+				"object": "M",
+				"action": "heal",
+				"x": 30,
+				"y": 30
+			},
+			{
+				"object": "S",
+				"action": "attack",
+				"x": 31,
+				"y": 30
+			},
+			{
+				"object": "U",
+				"action": "upgradeController",
+				"x": 10,
+				"y": 20
+			}
+		]
+	},
+	{
+		"tick": 3,
+		"events": [
+			{
+				"event": 1,
+				"object": "S",
+				"target": "constructedWall@31,30",
+				"damage": 30,
+				"attackType": 1
+			},
+			{
+				"event": 12,
+				"object": "H",
+				"target": "container@26,20",
+				"amount": 4,
+				"resourceType": "energy"
+			},
+			{
+				"event": 4,
+				"object": "B",
+				"target": "constructionSite@12,22",
+				"amount": 5
+			},
+			{
+				"event": 6,
+				"object": "M",
+				"target": "S",
+				"amount": 12,
+				"healType": 1
+			},
+			{
+				"event": 9,
+				"object": "U",
+				"amount": 1
+			}
+		],
+		"actions": [
+			{
+				"object": "B",
+				"action": "build",
+				"x": 12,
+				"y": 22
+			},
+			{
+				"object": "M",
+				"action": "heal",
+				"x": 30,
+				"y": 30
+			},
+			{
+				"object": "S",
+				"action": "attack",
+				"x": 31,
+				"y": 30
+			},
+			{
+				"object": "U",
+				"action": "upgradeController",
+				"x": 10,
+				"y": 20
+			}
+		]
+	},
+	{
+		"tick": 4,
+		"events": [
+			{
+				"event": 1,
+				"object": "S",
+				"target": "constructedWall@31,30",
+				"damage": 30,
+				"attackType": 1
+			},
+			{
+				"event": 2,
+				"object": "constructedWall@31,30",
+				"type": "constructedWall"
+			},
+			{
+				"event": 4,
+				"object": "B",
+				"target": "constructionSite@12,22",
+				"amount": 5
+			},
+			{
+				"event": 6,
+				"object": "M",
+				"target": "S",
+				"amount": 12,
+				"healType": 1
+			},
+			{
+				"event": 9,
+				"object": "U",
+				"amount": 1
+			}
+		],
+		"actions": [
+			{
+				"object": "B",
+				"action": "build",
+				"x": 12,
+				"y": 22
+			},
+			{
+				"object": "H",
+				"action": "say",
+				"message": "hi",
+				"isPublic": true
+			},
+			{
+				"object": "M",
+				"action": "heal",
+				"x": 30,
+				"y": 30
+			},
+			{
+				"object": "S",
+				"action": "attack",
+				"x": 31,
+				"y": 30
+			},
+			{
+				"object": "U",
+				"action": "upgradeController",
+				"x": 10,
+				"y": 20
+			}
+		]
+	},
+	{
+		"tick": 5,
+		"events": [
+			{
+				"event": 4,
+				"object": "B",
+				"target": "constructionSite@12,22",
+				"amount": 5
+			},
+			{
+				"event": 6,
+				"object": "M",
+				"target": "S",
+				"amount": 12,
+				"healType": 1
+			},
+			{
+				"event": 9,
+				"object": "U",
+				"amount": 1
+			}
+		],
+		"actions": [
+			{
+				"object": "B",
+				"action": "build",
+				"x": 12,
+				"y": 22
+			},
+			{
+				"object": "M",
+				"action": "heal",
+				"x": 30,
+				"y": 30
+			},
+			{
+				"object": "U",
+				"action": "upgradeController",
+				"x": 10,
+				"y": 20
+			}
+		]
+	},
+	{
+		"tick": 6,
+		"events": [
+			{
+				"event": 4,
+				"object": "B",
+				"target": "constructionSite@12,22",
+				"amount": 5
+			},
+			{
+				"event": 6,
+				"object": "M",
+				"target": "S",
+				"amount": 12,
+				"healType": 1
+			},
+			{
+				"event": 9,
+				"object": "U",
+				"amount": 1
+			}
+		],
+		"actions": [
+			{
+				"object": "B",
+				"action": "build",
+				"x": 12,
+				"y": 22
+			},
+			{
+				"object": "M",
+				"action": "heal",
+				"x": 30,
+				"y": 30
+			},
+			{
+				"object": "U",
+				"action": "upgradeController",
+				"x": 10,
+				"y": 20
+			}
+		]
+	}
+]

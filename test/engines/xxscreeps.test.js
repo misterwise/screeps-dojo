@@ -483,4 +483,115 @@ describe('xxscreeps engine', function () {
 			}
 		});
 	});
+
+	// --- recording / replay parity (M4) ----------------------------------
+
+	// The xxscreeps half of the cross-engine event-diff regression: the same
+	// example, recording, and pinned timeline as
+	// test/integration/eventParity.test.js — the two suites together are the
+	// engine parity diff.
+	it('records the event-parity example with the pinned cross-engine timeline', async function () {
+		const { loadRecording } = require('../../src/recording');
+		const { extractTimeline, EXPECTED_TIMELINE } = require('../../examples/event-parity/timeline');
+		const result = await runScenario(
+			path.join(__dirname, '..', '..', 'examples', 'event-parity'),
+			{ record: true, runExpect: true });
+		console.log('\tevent-parity (xxscreeps): ' + result.endReason + ' after ' + result.ticks + ' ticks');
+		assert.strictEqual(result.endReason, 'maxTicks', 'runs the full window, got ' + result.endReason);
+		assert.ok(result.test.passed, 'scenario expect() should pass: ' + result.test.message);
+		const recording = loadRecording(result.recordingPath);
+		assert.strictEqual(recording.frames.length, 7, 'initial frame + one per tick');
+		assert.deepStrictEqual(extractTimeline(recording), EXPECTED_TIMELINE,
+			'xxscreeps timeline must match the mockup-pinned contract');
+	});
+
+	// Driver-level contract for the frame fields the replay renderers read:
+	// actionLog in the mockup's {action: {x,y}} shape (say as
+	// {message,isPublic}), creep body/storeCapacity, and the per-room event
+	// log — with tick-accurate staleness: the engine keeps `#actionLog`
+	// entries for ~10 ticks and `#eventLog` until the room next processes, so
+	// the frame after an idle tick must not replay old actions or events.
+	it('captureFrame carries normalized actionLog, saying, and the room event log', async function () {
+		const XXScreepsWorld = require('../../src/xxscreepsWorld');
+		const world = new XXScreepsWorld();
+		await world.reset();
+		world.modules = {
+			main: "module.exports.loop = function () {"
+				+ " Memory.t = (Memory.t || 0) + 1;"
+				+ " var c = Game.creeps.H; if (!c || Memory.t > 1) return;"
+				+ " c.harvest(c.pos.findClosestByRange(FIND_SOURCES));"
+				+ " c.say('yo', true);"
+				+ " };"
+		};
+		try {
+			await world.createRoomsFromMaps([{ room: 'W0N0', terrain: flatRoom(), structures: [] }]);
+			await world.addMainBot({ room: 'W0N0', x: 5, y: 2 });
+			await world.placeMapObjects([{ room: 'W0N0', structures: [], sources: [{ x: 25, y: 20 }] }]);
+			await world.addCreep({ room: 'W0N0', x: 24, y: 20, name: 'H', body: ['work', 'carry'] });
+			await world.start();
+			await world.tick();
+			let frame = await world.captureFrame();
+			let doc = frame.objects.find(function (o) { return o.type === 'creep' && o.name === 'H'; });
+			assert.deepStrictEqual(doc.actionLog.harvest, { x: 25, y: 20 }, 'harvest actionLog points at the source');
+			assert.deepStrictEqual(doc.actionLog.say, { message: 'yo', isPublic: true }, 'say surfaces message and visibility');
+			assert.strictEqual(doc.body.length, 2, 'creep doc carries its body');
+			assert.strictEqual(doc.body[0].type, 'work');
+			assert.strictEqual(doc.body[0].hits, 100);
+			assert.strictEqual(doc.storeCapacity, 50, 'creep doc carries storeCapacity');
+			const source = frame.objects.find(function (o) { return o.type === 'source'; });
+			const harvested = (frame.eventLog.W0N0 || []).find(function (e) { return e.event === 5; });
+			assert.ok(harvested, 'EVENT_HARVEST lands in the room event log, got: ' + JSON.stringify(frame.eventLog));
+			assert.strictEqual(harvested.objectId, doc._id);
+			assert.strictEqual(harvested.data.targetId, source._id);
+			assert.strictEqual(harvested.data.amount, 2, 'one WORK part harvests 2');
+			// two idle ticks: actions and events from tick 1 must age out
+			await world.tick();
+			await world.tick();
+			frame = await world.captureFrame();
+			doc = frame.objects.find(function (o) { return o.type === 'creep' && o.name === 'H'; });
+			assert.ok(!doc.actionLog || (!doc.actionLog.harvest && !doc.actionLog.say),
+				'stale actions do not replay, got: ' + JSON.stringify(doc.actionLog));
+			assert.deepStrictEqual(frame.eventLog.W0N0, [], 'stale events do not replay');
+		} finally {
+			world.stop();
+		}
+	});
+
+	// A room the processor SKIPS keeps its last-processed `#eventLog` in the
+	// shard blob. A withdraw leaves no actionLog and schedules no wake, so the
+	// room drops out of the process queue right after — the recorded frames
+	// must report an empty log for it, not the tick-1 transfer forever.
+	it('does not replay a stale event log for rooms the processor skipped', async function () {
+		const XXScreepsWorld = require('../../src/xxscreepsWorld');
+		const world = new XXScreepsWorld();
+		await world.reset();
+		world.modules = {
+			main: "module.exports.loop = function () {"
+				+ " Memory.t = (Memory.t || 0) + 1;"
+				+ " var c = Game.creeps.W; if (!c || Memory.t > 1) return;"
+				+ " var s = c.room.find(FIND_STRUCTURES).find(function (o) { return o.structureType === 'container'; });"
+				+ " if (s) c.withdraw(s, RESOURCE_ENERGY);"
+				+ " };"
+		};
+		try {
+			await world.createRoomsFromMaps([{ room: 'W0N0', terrain: flatRoom(), structures: [] }]);
+			await world.addMainBot({ room: 'W0N0', x: 5, y: 2 });
+			await world.placeMapObjects([{ room: 'W0N0', structures: [
+				{ type: 'container', x: 20, y: 20, store: { energy: 100 } }
+			] }]);
+			await world.addCreep({ room: 'W0N0', x: 21, y: 20, name: 'W', body: ['carry'] });
+			await world.start();
+			await world.tick();
+			let frame = await world.captureFrame();
+			assert.ok((frame.eventLog.W0N0 || []).some(function (e) { return e.event === 12; }),
+				'EVENT_TRANSFER lands in the room event log, got: ' + JSON.stringify(frame.eventLog));
+			await world.tick();
+			await world.tick();
+			frame = await world.captureFrame();
+			assert.deepStrictEqual(frame.eventLog.W0N0, [],
+				'a skipped room reports an empty event log, not its last-processed one');
+		} finally {
+			world.stop();
+		}
+	});
 });

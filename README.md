@@ -171,8 +171,16 @@ lairs, invader cores, ...) plus sources, minerals, controllers, creeps and
 flags — with map-provided `hits`/`store` values applied over the engine
 defaults — memory/segment seeding, console + error capture, `evalInBot`, and
 enemy bots — each `addEnemyBot` runs its code in its own sandbox alongside
-the in-process main bot. Recordings carry objects but no event log/visuals
-yet.
+the in-process main bot.
+
+Recordings are replay-complete: frames carry the same object docs the mockup
+records (body, stores and capacities, spawn/controller progress, and the
+per-tick `actionLog` including `say`) plus the per-room engine event log, so
+the replay renderers and the `examples/event-parity` cross-engine regression
+work identically on both engines. The one gap is the bot's own RoomVisual
+layer: xxscreeps stores visuals as schema-packed binary blobs, and decoding
+those is out of scope for now — frames carry an empty `visuals`, which every
+consumer renders as "no draws".
 
 Enemy sandboxes compile ES modules with node's `vm.SourceTextModule`, which
 only exists behind a flag — for enemy scenarios, add it to the invocation:

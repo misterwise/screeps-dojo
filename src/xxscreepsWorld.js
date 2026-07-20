@@ -140,6 +140,7 @@ async function loadEngine() {
 		towerMod, rampartMod, containerMod, storageMod, linkMod, terminalMod,
 		labMod, factoryMod, powerSpawnMod, nukerMod, observerMod, roadMod,
 		extractorMod, keeperLairMod, invaderCoreMod,
+		ruinMod, constructionSiteMod, resourceMod,
 		flagMod, flagGame, flagModel, memoryMod, memoryModel
 	] = await Promise.all([
 		import('xxscreeps/config/index.js'),
@@ -193,6 +194,9 @@ async function loadEngine() {
 		import('xxscreeps/mods/mineral/extractor.js'),
 		import('xxscreeps/mods/source/keeper-lair.js'),
 		import('xxscreeps/mods/invader/invader-core.js'),
+		import('xxscreeps/mods/structure/ruin.js'),
+		import('xxscreeps/mods/construction/construction-site.js'),
+		import('xxscreeps/mods/resource/resource.js'),
 		import('xxscreeps/mods/flag/flag.js'),
 		import('xxscreeps/mods/flag/game.js'),
 		import('xxscreeps/mods/flag/model.js'),
@@ -249,6 +253,9 @@ async function loadEngine() {
 		createCreep: creepMod.create, Creep: creepMod.Creep,
 		Source: sourceMod.Source,
 		Mineral: mineralMod.Mineral,
+		Ruin: ruinMod.Ruin,
+		ConstructionSite: constructionSiteMod.ConstructionSite,
+		Resource: resourceMod.Resource,
 		StructureController: controllerMod.StructureController,
 		controlledRoomKey: controllerProcessor.controlledRoomKey,
 		checkActiveStructures: structureMod.checkActiveStructures,
@@ -363,6 +370,7 @@ class XXScreepsWorld {
 		this._flags = {};       // userId -> { name -> Flag } (our seeded flags)
 		this._lastCpu = null;
 		this._roomInstances = new Map(); // processor's cross-tick room cache
+		this._lastRoomEvents = new Map(); // roomName -> last tick's event log (captured in _processTick)
 		this._spawnIndex = 2;   // map-defined spawns get Spawn2, Spawn3... (Spawn1 = the bot's)
 		this._enemies = [];     // { userId, username, instance, unlisten } per addEnemyBot
 	}
@@ -1241,6 +1249,18 @@ class XXScreepsWorld {
 			nextRoomInstances.set(roomName, room);
 		}
 
+		// Capture each processed room's event log NOW, from the in-memory
+		// room — the blob can't be trusted for this: an eventless processed
+		// room copies the previous tick's blob forward (stale events and
+		// all), and a skipped (sleeping) room isn't rewritten at all. The
+		// JSON round-trip via getEventLog(raw) matches the mockup's env read
+		// and sheds the schema's variant symbols. Rooms without an entry
+		// simply had no tick, hence no events.
+		this._lastRoomEvents = new Map();
+		for (const [roomName, room] of nextRoomInstances) {
+			this._lastRoomEvents.set(roomName, JSON.parse(room.getEventLog(true)));
+		}
+
 		// Shard phase, then advance time
 		await X.runShardTickProcessors(shard, time);
 		const nextTime = time + 1;
@@ -1252,16 +1272,28 @@ class XXScreepsWorld {
 	// --- observation -----------------------------------------------------
 
 	// Doc shape mirrors the mockup's rooms.objects entries for the fields the
-	// runner and scenarios actually read (type/x/y/hits/store/user/name).
+	// runner, scenarios, and the replay renderers read: identity
+	// (type/x/y/user/name), body/hits/store with capacities, per-type extras
+	// (controller progress, spawn spawning, mineral fields), and the
+	// actionLog in the engine's {action: {x,y}} shape with `#saying` riding
+	// along as `say` — anything not in the doc can't be rendered later.
 	_describeObject(object, roomName) {
 		const X = this._x;
+		// Ruins and construction sites expose the UNDERLYING structureType —
+		// they must be classified before the structureType shortcut or a dead
+		// wall keeps rendering as a wall (and a road site as a road). Dropped
+		// resources are type 'energy' whatever the resource, like vanilla's
+		// docs (the resource name is in resourceType).
 		const doc = {
 			_id: object.id,
-			type: object.structureType !== undefined ? object.structureType
-				: object instanceof X.Creep ? 'creep'
-					: object instanceof X.Source ? 'source'
-						: object instanceof X.Mineral ? 'mineral'
-							: object.constructor.name.toLowerCase(),
+			type: object instanceof X.Ruin ? 'ruin'
+				: object instanceof X.ConstructionSite ? 'constructionSite'
+					: object instanceof X.Resource ? 'energy'
+						: object.structureType !== undefined ? object.structureType
+							: object instanceof X.Creep ? 'creep'
+								: object instanceof X.Source ? 'source'
+									: object instanceof X.Mineral ? 'mineral'
+										: object.constructor.name.toLowerCase(),
 			room: roomName,
 			x: object.pos.x,
 			y: object.pos.y
@@ -1270,9 +1302,63 @@ class XXScreepsWorld {
 		if (user != null) doc.user = user;
 		if (object.name !== undefined) doc.name = object.name;
 		if (object.hits !== undefined) { doc.hits = object.hits; doc.hitsMax = object.hitsMax; }
-		if (object.store !== undefined) doc.store = Object.fromEntries(object.store['#entries']());
+		if (object.store !== undefined) {
+			doc.store = Object.fromEntries(object.store['#entries']());
+			// single-resource stores (spawn/extension/tower/...) report their
+			// capacity per resource like the vanilla docs; open stores
+			// (creep/storage/container) report the shared total
+			const capacityByResource = object.store['#storeCapacityResource']();
+			if (capacityByResource) doc.storeCapacityResource = capacityByResource;
+			else doc.storeCapacity = object.store.getCapacity();
+		}
 		if (object.energy !== undefined) { doc.energy = object.energy; doc.energyCapacity = object.energyCapacity; }
 		if (object.level !== undefined) doc.level = object.level;
+		if (object instanceof X.Creep) {
+			doc.body = object.body.map(function (part) {
+				return part.boost == null ? { type: part.type, hits: part.hits }
+					: { type: part.type, hits: part.hits, boost: part.boost };
+			});
+			doc.fatigue = object.fatigue;
+			doc.ageTime = object['#ageTime'];
+			doc.spawning = object.spawning;
+		} else if (object instanceof X.StructureController) {
+			doc.progress = object.progress;
+			if (object.progressTotal !== undefined) doc.progressTotal = object.progressTotal;
+		} else if (object instanceof X.StructureSpawn) {
+			const spawning = object.spawning;
+			doc.spawning = spawning
+				? { name: spawning.name, needTime: spawning.needTime, spawnTime: spawning['#spawnTime'] }
+				: null;
+		} else if (object instanceof X.ConstructionSite) {
+			doc.structureType = object.structureType;
+			doc.progress = object.progress;
+			doc.progressTotal = object.progressTotal;
+		} else if (object instanceof X.Ruin) {
+			doc.structureType = object.structureType;
+		} else if (object instanceof X.Resource) {
+			doc.resourceType = object.resourceType;
+			doc[object.resourceType] = object.amount;
+		} else if (object instanceof X.Mineral) {
+			doc.mineralType = object.mineralType;
+			doc.density = object.density;
+			doc.mineralAmount = object.mineralAmount;
+		}
+		// actionLog: the engine retains ~10 ticks of actions per object; the
+		// doc carries only the just-processed tick's, matching what vanilla
+		// resets and refills every tick.
+		const actionLog = object['#actionLog'];
+		if (actionLog !== undefined) {
+			const time = this._shard.time;
+			const actions = {};
+			for (const action of actionLog) {
+				if (action.time === time) actions[action.type] = { x: action.x, y: action.y };
+			}
+			const saying = object['#saying'];
+			if (saying && saying.time === time) {
+				actions.say = { message: saying.message, isPublic: saying.isPublic };
+			}
+			if (Object.keys(actions).length > 0) doc.actionLog = actions;
+		}
 		return doc;
 	}
 
@@ -1329,11 +1415,18 @@ class XXScreepsWorld {
 
 	// --- recording capture ------------------------------------------------
 
-	// Minimal M2 frame: objects and flags in mockup-doc shape, CPU from the
-	// last player tick. Event log and RoomVisual capture are replay-parity
-	// work for a later PR.
+	// Full-fidelity frame in the mockup's shape: object docs (with body,
+	// stores, actionLog/say), flag docs, the per-room event log, and the CPU
+	// from the last player tick. RoomVisual capture is NOT wired up — the
+	// engine stores visuals as schema-packed blobs per user/room/tick, and
+	// decoding them into the vanilla line format is its own project; frames
+	// carry an empty `visuals` (every consumer treats that as "no draws").
 	async captureFrame() {
 		const objects = await this._allObjects();
+		const eventLog = {};
+		for (const map of this._maps || []) {
+			eventLog[map.room] = this._lastRoomEvents.get(map.room) || [];
+		}
 		const flagsByUser = await this._allFlags();
 		const flagDocs = [];
 		for (const userId of Object.keys(flagsByUser)) {
@@ -1351,7 +1444,7 @@ class XXScreepsWorld {
 		}
 		return {
 			gameTime: this._shard.time, cpu: this._lastCpu,
-			objects: objects, flags: flagDocs, eventLog: {}, visuals: {}
+			objects: objects, flags: flagDocs, eventLog: eventLog, visuals: {}
 		};
 	}
 

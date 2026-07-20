@@ -32,5 +32,21 @@ every required piece of the `scenario.js` contract.
   - `until(state)` — optional early-stop predicate, checked after each tick.
   - `expect(result, assert)` — pass/fail assertions on the finished run.
 
+## `event-parity` — engine event-log / actionLog parity
+
+Five stationary creeps fire a fixed sequence of attack / destroy / heal /
+harvest / transfer / withdraw / upgrade / build / say actions over 6 ticks.
+Everything is pre-positioned and scripted off a Memory tick counter, so every
+run — on either engine backend — produces the exact same recording.
+
+That determinism is the point: `timeline.js` reduces a recording of this
+scenario to the per-tick event log and actionLog that the replay renderers
+consume (`extractTimeline`), and `expected-timeline.json` pins the result from
+a mockup-engine run. `test/integration/eventParity.test.js` holds the mockup
+to that pin and `test/engines/xxscreeps.test.js` holds the xxscreeps engine to
+the same one, which makes this example a permanent cross-engine parity
+regression test — and a worked example of consuming `recording.json` frames
+programmatically.
+
 See the main `README.md` ("Writing a scenario") for the full field reference,
 multi-room maps, recording, and importing rooms from a live server.
